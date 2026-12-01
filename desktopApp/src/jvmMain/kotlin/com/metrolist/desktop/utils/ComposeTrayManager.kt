@@ -124,9 +124,9 @@ object ComposeTrayManager {
 
     private fun showWindow(miniplayer: Boolean) {
         runOnDesktopUiThread {
-            PlayerState.showMiniplayer = miniplayer
             val tao = mainTaoWindow
             if (tao != null) {
+                PlayerState.showMiniplayer = miniplayer
                 windowState?.isMinimized = false
                 isWindowVisible.value = true
                 tao.setMinimized(false)
@@ -136,6 +136,7 @@ object ComposeTrayManager {
             }
             // Disposal can precede tray cleanup; a disposed Compose window cannot be shown again.
             val window = mainWindow?.takeIf { it.isDisplayable } ?: return@runOnDesktopUiThread
+            PlayerState.showMiniplayer = miniplayer
             windowState?.let { state ->
                 state.isMinimized = false
                 isWindowVisible.value = true
@@ -165,6 +166,7 @@ object ComposeTrayManager {
                 return@runOnDesktopUiThread
             }
             val window = mainWindow?.takeIf { it.isDisplayable } ?: return@runOnDesktopUiThread
+            PlayerState.showMiniplayer = miniplayer
             isWindowVisible.value = false
             window.isVisible = false
         }
