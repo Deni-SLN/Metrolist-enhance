@@ -412,9 +412,10 @@ internal fun TabletPlayerContent(
                                     canNavigateNext = uiState.hasNextTrack(),
                                     previousArtworkUrl = uiState.previousArtworkUrl(),
                                     nextArtworkUrl = uiState.nextArtworkUrl(),
-                                    trackKey = uiState.currentSong?.id?.let { id ->
-                                        "$id#${uiState.queueEntryKeys.getOrNull(uiState.currentQueueIndex)}"
-                                    },
+                                    trackKey =
+                                        uiState.currentSong?.id?.let { id ->
+                                            "$id#${uiState.queueEntryKeys.getOrNull(uiState.currentQueueIndex)}"
+                                        },
                                     replacementArtworkReady = replacementArtworkReady,
                                     onPrevious = viewModel::previous,
                                     onNext = viewModel::next,
@@ -1251,9 +1252,10 @@ internal fun LandscapePlayerContent(
                                     canNavigateNext = uiState.hasNextTrack(),
                                     previousArtworkUrl = uiState.previousArtworkUrl(),
                                     nextArtworkUrl = uiState.nextArtworkUrl(),
-                                    trackKey = uiState.currentSong?.id?.let { id ->
-                                        "$id#${uiState.queueEntryKeys.getOrNull(uiState.currentQueueIndex)}"
-                                    },
+                                    trackKey =
+                                        uiState.currentSong?.id?.let { id ->
+                                            "$id#${uiState.queueEntryKeys.getOrNull(uiState.currentQueueIndex)}"
+                                        },
                                     replacementArtworkReady = replacementArtworkReady,
                                     onPrevious = viewModel::previous,
                                     onNext = viewModel::next,
