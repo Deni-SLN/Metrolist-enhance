@@ -27,13 +27,10 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Prepare Windows FFmpeg natives
-        uses: ./.github/actions/desktop-ffmpeg
-        with:
-          platform: windows-x86_64
-
       - name: Build Windows distributable
         shell: pwsh
+        env:
+          CI: 'false'
         run: .\gradlew.bat :desktopApp:createDistributable --no-daemon
 
       - name: Package Windows ZIP
