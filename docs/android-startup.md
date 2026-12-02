@@ -18,7 +18,7 @@ Samsung's quick-panel "Play music" chooser sends `android.intent.action.MUSIC_PL
 
 Browsing creates `PlayerConnection` without `MusicService`. It restores paused metadata and a queue summary. The preview has no live occurrence keys; connect before exposing queue edits. Dismissal clears saved playback without starting the service.
 
-Playback commands request one `BIND_AUTO_CREATE` connection and preserve their order until queue restoration finishes. Android Auto, Media3, room recovery and authenticated Device Connect peers can also require binding. A saved queue alone never starts playback.
+Playback commands request one `BIND_AUTO_CREATE` connection and preserve their order until queue restoration finishes. Android Auto, Media3, room recovery and authenticated Device Connect peers can also require binding. Restoring a saved queue does not start playback by itself unless `resumeOnOpenMode` is `CONTINUE` and playback was active before the previous close (in `ASK` mode, the UI prompts before starting playback). When `MusicService` restores the queue before the activity binds, it preserves that saved resume intent until the UI consumes it or live playback changes.
 
 Keep legacy browser connection authorization immediate. Those browsers can block the main thread waiting for a result; waiting on main-thread startup deadlocks. Modern connections retain their startup gate. Preserve pending widget and notification actions.
 
@@ -26,7 +26,7 @@ Read Listen Together guest-lock state without constructing its network manager. 
 
 ## Background playback
 
-Media3's [manifest media-button receiver](https://github.com/androidx/media/blob/1.12.0-beta01/libraries/session/src/main/java/androidx/media3/session/MediaButtonReceiver.java) and [paused-play notification actions](https://github.com/androidx/media/blob/1.12.0-beta01/libraries/session/src/main/java/androidx/media3/session/DefaultActionFactory.java) start `MusicService` as a foreground service. Acknowledge these intents before dispatching their commands or waiting for queue restoration, including repeated starts and rejected startup. Media3's actionless self-start intents need the same acknowledgement. Reuse the current media notification when available, otherwise show a temporary app notification with the same ID. After ten seconds, let Media3 reconcile empty, idle or paused media-button requests and late idle self-starts. A prepared self-start keeps Media3's existing foreground lifetime.
+Media3's [manifest media-button receiver](https://github.com/androidx/media/blob/1.12.0-rc01/libraries/session/src/main/java/androidx/media3/session/MediaButtonReceiver.java) and [paused-play notification actions](https://github.com/androidx/media/blob/1.12.0-rc01/libraries/session/src/main/java/androidx/media3/session/DefaultActionFactory.java) start `MusicService` as a foreground service. Acknowledge these intents before dispatching their commands or waiting for queue restoration, including repeated starts and rejected startup. Media3's actionless self-start intents need the same acknowledgement. Reuse the current media notification when available, otherwise show a temporary app notification with the same ID. After ten seconds, let Media3 reconcile empty, idle or paused media-button requests and late idle self-starts. A prepared self-start keeps Media3's existing foreground lifetime.
 
 Widget refreshes and Android Auto library refreshes use ordinary service starts. Widget playback binds through `PlayerConnection`; Android Auto and other controllers bind through Media3. There is no boot playback receiver. Keep these paths free of foreground-service starts until playback requires one. Preserve widget resume promotion before its playback command and the idle-notification suppression for browsing and restored queues.
 
@@ -34,17 +34,35 @@ Keep playback ownership in the service. Screen, activity and rendering visibilit
 
 Android Auto projection disconnection pauses local playback and invalidates pending automotive playback requests. Initial disconnected state and unavailable provider results do not pause. Cast and Device Connect remote playback retain their own ownership.
 
-Audio-focus recovery belongs to the interrupted player, playback instance and queue request. It cannot resume a paused replacement. See [audio recovery](audio-processing.md#silence-and-recovery).
+Media3 owns audio focus. Transient loss suppresses playback until focus returns, while permanent loss clears playback intent and requires an explicit Play command. Screen state and the absence of other local music do not authorize a new focus request. Keep [audio output recovery](audio-processing.md#silence-and-recovery) separate from focus handling.
 
 Android's Resume on Bluetooth connect setting is disabled by default. While `MusicService` is running, a newly connected Bluetooth audio output resumes a prepared, paused local queue. On Android 15 and later, Media3 must promote the service before requesting audio focus. If Android rejects the promotion in the background, the resume waits until the app is next started and is dropped when the idle service stops. Queue changes, playback commands, removal of the new outputs or remote playback ownership cancel a pending resume. Devices already connected when the service starts, input-only devices, Cast, Device Connect remote routes and Listen Together guests do not trigger playback. Bluetooth resume also respects the TV pause-on-background policy. The callback is released with the service and does not start a stopped app. Legacy migration and backup restore preserve the setting.
 
 When the task is removed, `stopMusicOnTaskClear` stops playback immediately after its final checkpoint. Otherwise, an idle service stops after one minute without playback demand. Returning to the activity, resuming, preparing a track, an established Cast connection, a pending or active room, or a connected Device Connect peer cancels that shutdown. Queue restoration finishes before the lifetime observer starts. `PlayerConnection` releases its application binding when the service requests shutdown and binds again for the next command. Paused metadata remains available in the connection.
+
+Service teardown waits up to three seconds in total for the final queue checkpoint, listening history and podcast progress before releasing playback.
 
 Crossfade gain updates suspend while playback is paused or suppressed and continue the same fade on resume. Progress sampling covers requested buffering for output recovery, but stops for a suppressed ready player. The separate Android video clock starts only for requested playback and ends when the player becomes idle or reaches EOF. Listen Together hosts publish paused state changes without a periodic position timer; guests wait for readiness changes and keep the three-attempt recovery limit. Device Connect clocks tick during playback and use local playback events and completed loads to publish changes while paused. Required connection keepalives and bounded reconnect attempts remain active for established sessions.
 
 Paused network recovery waits for playback or connectivity events. A connection change can restore the stream while keeping it paused; a failed paused attempt waits for another event instead of retrying indefinitely. Advancing playback retains its stall deadline and retry backoff. The animated-artwork watchdog samples only while playback is requested and its surface is attached. Pausing or detaching resets its stall deadline and stops its timer.
 
 Pausing these timers must not change crossfade durations, gain curves, animated-cover fallback transitions or reduced-motion rules.
+
+## Car lights
+
+Open Integrations > Car lights on Android to enable this integration.
+
+`App.onCreate` calls `CarLights.start` after Koin starts. It creates `CarLightsController` and observes the `carLights*` preferences. Nothing scans or follows the theme until `carLightsEnabled` is on. Theme tracking also waits for app startup to finish before resolving playback and artwork dependencies on the main thread. The controller reads the Bluetooth adapter only after the runtime permissions are granted: `BLUETOOTH_SCAN` and `BLUETOOTH_CONNECT` on Android 12 and later, `ACCESS_FINE_LOCATION` and the system Location switch on Android 11 and older.
+
+With auto-connect on, the controller runs one low-power scan filtered to the saved address in the application scope and connects when the lights appear. It retries ten seconds after a disconnect or failed scan, and stops when the feature is disabled or Bluetooth turns off. On Android 10 and 11 a scan with the app in the background works only while `MusicService` runs as a foreground service. Scanning and connections require the app process to stay alive on every Android version, as described in [Android's BLE background guidance](https://developer.android.com/develop/connectivity/bluetooth/ble/background). Car Lights does not start the app after its process is killed.
+
+The lights use GATT service `0000fff0-0000-1000-8000-00805f9b34fb` and write characteristic `0000fff3-0000-1000-8000-00805f9b34fb`. Supported advertised names:
+
+- `HRS-MBLEM*` takes zoned frames `8E 07 05 03 RR GG BB 10 ZZ`, where `ZZ` is a zone mask (`10` console, `20` doors, `40` rear).
+- `MELK-QA*` and `MHRS-QA*` take both the zoned frame and the plain frame `7E 07 05 03 RR GG BB 10 EF`.
+- `MELK-O*` without a `W` takes the plain frame only.
+
+The controller writes one frame at a time, at least 60 ms apart, retries rejected writes and response errors up to three times and sends the colors again after every reconnect. New colors and manual sends preserve the 150 ms delay after service discovery and the gap between writes. No-response writes advance on a timer; their callbacks never complete a later frame. A response timeout or no-response error closes the GATT session, and auto-connect retries when enabled. Permanently denied permissions get an Open settings action, and returning to the page refreshes permission state. Settings backups exclude the saved address and name.
 
 ## Background power checks
 
@@ -90,6 +108,6 @@ Preference writes update memory immediately and persist on one ordered worker. `
 
 ## Verification
 
-Run Android [platform checks](checks.md#platform-checks). On a device, check cold browsing without service creation, playback before queue restoration finishes, process recreation, deep links, Android Auto browsing and projection disconnection, background playback and recovery startup. Use disposable data for backup and downgrade checks. Backend tests do not establish OS lifecycle behavior.
+Run Android [platform checks](checks.md#platform-checks). On a device, check cold browsing without service creation, playback before queue restoration finishes, process recreation, deep links, Android Auto browsing and projection disconnection, background playback, recovery startup, and `resumeOnOpenMode` (`NOTHING`, `ASK`, `CONTINUE`) across cold launches, Android Auto service-only starts, and process death. Use disposable data for backup and downgrade checks. Backend tests do not establish OS lifecycle behavior.
 
 On Samsung One UI with no resumable media session, tap the quick-panel "Play music" button. Metrolist must appear once in the chooser and open when selected, both from a cold start and with the app running. Repeat after changing the app icon.

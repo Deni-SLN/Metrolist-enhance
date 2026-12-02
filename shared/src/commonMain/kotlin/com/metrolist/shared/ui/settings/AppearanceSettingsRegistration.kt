@@ -676,6 +676,16 @@ internal fun SettingsUiRegistryBuilder.registerAppearanceSettings(host: SharedSe
                     choices = playerTypeChoices,
                     selectedChoiceId = selectedPlayerType.name,
                 ) { settings.playerType = PlayerType.valueOf(it) }
+                // The desktop player has its own layout.
+                if (host.platform != SettingsPlatform.DESKTOP) {
+                    switch(
+                        id = "playerActionsAtBottom",
+                        title = stringResource(Res.string.player_actions_at_bottom),
+                        description = stringResource(Res.string.player_actions_at_bottom_description),
+                        checked = settings.playerActionsAtBottom,
+                        enabled = selectedPlayerType != PlayerType.CLASSIC,
+                    ) { settings.playerActionsAtBottom = it }
+                }
                 if (host.platform != SettingsPlatform.DESKTOP) {
                     switch(
                         id = "immersivePlayer",
@@ -731,7 +741,7 @@ internal fun SettingsUiRegistryBuilder.registerAppearanceSettings(host: SharedSe
                 }
                 inlineSlider(
                     id = "sliderThickness",
-                    enabled = selectedSliderStyle != SliderStyle.DEFAULT,
+                    enabled = !selectedSliderStyle.isStock,
                     title = stringResource(Res.string.slider_track_thickness),
                     valueLabel = settings.sliderTrackThicknessDp.roundToInt().toString(),
                     value = settings.sliderTrackThicknessDp.coerceIn(2f, 10f),

@@ -64,11 +64,13 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.ToggleButton
 import androidx.compose.material3.ToggleButtonDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.structuralEqualityPolicy
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -86,6 +88,9 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.contentDescription
@@ -95,6 +100,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -155,12 +161,12 @@ import com.metrolist.shared.ui.components.VintageClassicControlsText
 import com.metrolist.shared.ui.components.VintagePlayerControls
 import com.metrolist.shared.ui.components.VintagePlayerControlsText
 import com.metrolist.shared.ui.components.formatSleepTimerRemaining
-import com.metrolist.shared.ui.components.hasNextTrack
 import com.metrolist.shared.ui.components.hasPreviousTrack
 import com.metrolist.shared.ui.components.images.AsyncImage
 import com.metrolist.shared.ui.components.lyrics.ActiveLyricsLineContent
 import com.metrolist.shared.ui.components.lyrics.LyricsOffsetEditor
 import com.metrolist.shared.ui.components.lyrics.LyricsView
+import com.metrolist.shared.ui.components.lyrics.contextLyricsText
 import com.metrolist.shared.ui.components.lyrics.rememberCaptionLyricsPositionState
 import com.metrolist.shared.ui.components.lyrics.resolveLyricsTextColor
 import com.metrolist.shared.ui.components.nextArtworkUrl
@@ -409,7 +415,7 @@ internal fun TabletPlayerContent(
                                     enabled = artworkSwipeEnabled,
                                     sensitivity = artworkSwipeSensitivity,
                                     canNavigatePrevious = uiState.hasPreviousTrack(),
-                                    canNavigateNext = uiState.hasNextTrack(),
+                                    canNavigateNext = uiState.canSkipNext,
                                     previousArtworkUrl = uiState.previousArtworkUrl(),
                                     nextArtworkUrl = uiState.nextArtworkUrl(),
                                     trackKey =
@@ -417,6 +423,7 @@ internal fun TabletPlayerContent(
                                             "$id#${uiState.queueEntryKeys.getOrNull(uiState.currentQueueIndex)}"
                                         },
                                     replacementArtworkReady = replacementArtworkReady,
+                                    currentPositionFlow = viewModel.currentPosition,
                                     onPrevious = viewModel::previous,
                                     onNext = viewModel::next,
                                     modifier =
@@ -1249,7 +1256,7 @@ internal fun LandscapePlayerContent(
                                     enabled = artworkSwipeEnabled,
                                     sensitivity = artworkSwipeSensitivity,
                                     canNavigatePrevious = uiState.hasPreviousTrack(),
-                                    canNavigateNext = uiState.hasNextTrack(),
+                                    canNavigateNext = uiState.canSkipNext,
                                     previousArtworkUrl = uiState.previousArtworkUrl(),
                                     nextArtworkUrl = uiState.nextArtworkUrl(),
                                     trackKey =
@@ -1257,6 +1264,7 @@ internal fun LandscapePlayerContent(
                                             "$id#${uiState.queueEntryKeys.getOrNull(uiState.currentQueueIndex)}"
                                         },
                                     replacementArtworkReady = replacementArtworkReady,
+                                    currentPositionFlow = viewModel.currentPosition,
                                     onPrevious = viewModel::previous,
                                     onNext = viewModel::next,
                                     swipeEdgePadding = artworkSwipeEdgePadding,
@@ -1907,6 +1915,11 @@ internal fun ActiveLyricsLine(
     isCasting: Boolean,
     isBuffering: Boolean = false,
     hasBackground: Boolean = false,
+    aboveArtwork: Boolean = false,
+    // Fills the height it is given, adding context lines as they fit.
+    fillHeight: Boolean = false,
+    onVisibleChange: (Boolean) -> Unit = {},
+    onActiveHeightChanged: (Int) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     if (!showLyrics || !LyricsUtils.hasPlaybackTiming(lyrics)) return
@@ -1930,6 +1943,15 @@ internal fun ActiveLyricsLine(
     }
     val currentLine = lyrics.getOrNull(currentLineIndex)
     val nextLine = lyrics.getOrNull(currentLineIndex + 1)
+    // The context lines skip background vocals and blank instrumental markers.
+    val previousSungLine =
+        remember(lyrics, currentLineIndex) {
+            lyrics.take(currentLineIndex.coerceAtLeast(0)).lastOrNull { !it.isBackground && it.text.isNotBlank() }
+        }
+    val nextSungLine =
+        remember(lyrics, currentLineIndex) {
+            lyrics.asSequence().drop(currentLineIndex + 1).firstOrNull { !it.isBackground && it.text.isNotBlank() }
+        }
 
     val lineEndTime =
         currentLine?.let {
@@ -1937,7 +1959,8 @@ internal fun ActiveLyricsLine(
                 .getLineEndTime(it, nextLine, LyricsUtils.FINAL_DYNAMIC_LINE_DURATION_MS)
         } ?: 0L
 
-    val isVisible by remember(lyrics, currentLineIndex, currentLine, nextLine, lineEndTime, lyricsPositionState) {
+    val hasVisibleLine = currentLine != null && (!fillHeight || currentLine.text.isNotBlank())
+    val isVisible by remember(lyrics, currentLineIndex, currentLine, nextLine, lineEndTime, lyricsPositionState, hasVisibleLine) {
         derivedStateOf(structuralEqualityPolicy()) {
             val lyricsPosition = lyricsPositionState.value
             val inSignificantGap =
@@ -1950,18 +1973,24 @@ internal fun ActiveLyricsLine(
                 currentLineIndex == -1 &&
                     (lyrics.firstOrNull()?.time ?: 0L) > 5000L &&
                     lyricsPosition < (lyrics.firstOrNull()?.time ?: 0L)
-            currentLine != null && !inSignificantGap && !afterLastLine && !isBeforeFirstLine
+            hasVisibleLine && !inSignificantGap && !afterLastLine && !isBeforeFirstLine
         }
     }
+    val currentOnVisibleChange by rememberUpdatedState(onVisibleChange)
+    LaunchedEffect(isVisible) { currentOnVisibleChange(isVisible) }
 
     AnimatedVisibility(
         visible = isVisible,
-        enter = expandVertically() + fadeIn(),
-        exit = shrinkVertically() + fadeOut(),
+        // A filled block keeps its size; its text fades in once the caller has moved the artwork back.
+        enter = if (fillHeight) fadeIn(tween(300, delayMillis = 300)) else expandVertically() + fadeIn(),
+        exit = if (fillHeight) fadeOut(tween(200)) else shrinkVertically() + fadeOut(),
         modifier = modifier,
     ) {
-        Box(
-            modifier = Modifier.padding(top = 16.dp).fillMaxWidth(),
+        BoxWithConstraints(
+            modifier =
+                Modifier
+                    .padding(top = if (aboveArtwork) 0.dp else 16.dp, bottom = if (aboveArtwork) 16.dp else 0.dp)
+                    .fillMaxWidth(),
             contentAlignment = Alignment.Center,
         ) {
             val style =
@@ -1971,7 +2000,8 @@ internal fun ActiveLyricsLine(
                     // Keeps the boxless line readable over bright artwork.
                     shadow = if (hasBackground) Shadow(Color.Black.copy(alpha = 0.85f), Offset(0f, 2f), blurRadius = 12f) else null,
                 )
-            val reservedLineHeight = with(LocalDensity.current) { style.lineHeight.toDp() * 2 }
+            val lineHeight = with(LocalDensity.current) { style.lineHeight.toDp() }
+            val reservedLineHeight = lineHeight * 2
             val lyricsContent = @Composable {
                 AnimatedContent(
                     targetState = currentLine to lineEndTime,
@@ -1981,7 +2011,11 @@ internal fun ActiveLyricsLine(
                     },
                     contentAlignment = Alignment.Center,
                     label = "activeLyricLineSwitch",
-                    modifier = Modifier.sizeIn(minHeight = reservedLineHeight).wrapContentHeight(Alignment.CenterVertically),
+                    modifier =
+                        Modifier
+                            .sizeIn(minHeight = reservedLineHeight)
+                            .then(if (fillHeight) Modifier.onSizeChanged { onActiveHeightChanged(it.height) } else Modifier)
+                            .wrapContentHeight(Alignment.CenterVertically),
                 ) { (line, displayedLineEndTime) ->
                     if (line != null) {
                         val isActive by remember(line, displayedLineEndTime, lyricsPositionState) {
@@ -2005,17 +2039,97 @@ internal fun ActiveLyricsLine(
                     }
                 }
             }
+            val contextLineContent = @Composable { contextLine: LyricsEntry?, alpha: Float ->
+                AnimatedContent(
+                    targetState = contextLine,
+                    transitionSpec = {
+                        (fadeIn(animationSpec = tween(400)) togetherWith fadeOut(animationSpec = tween(400)))
+                            .using(null)
+                    },
+                    contentAlignment = Alignment.Center,
+                    label = "contextLyricLineSwitch",
+                    modifier = Modifier.fillMaxWidth().sizeIn(minHeight = lineHeight),
+                ) { line ->
+                    if (line != null) {
+                        Text(
+                            text = contextLyricsText(line),
+                            style = style.copy(fontWeight = FontWeight.Medium),
+                            color = (if (hasBackground) Color.White else resolveLyricsTextColor(textColor)).copy(alpha = alpha),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                }
+            }
+            when {
+                fillHeight -> {
+                    Layout(
+                        contents =
+                            listOf(
+                                lyricsContent,
+                                { if (nextSungLine != null) contextLineContent(nextSungLine, 0.5f) },
+                                { if (previousSungLine != null) contextLineContent(previousSungLine, 0.35f) },
+                            ),
+                    ) { (active, next, previous), constraints ->
+                        // The artwork reservation needs the full verse, including secondary text.
+                        val naturalConstraints = constraints.copy(minWidth = 0, minHeight = 0, maxHeight = Constraints.Infinity)
+                        val activeLine = active.single().measure(naturalConstraints)
+                        val spacing = ActiveLyricsLineSpacing.roundToPx()
+                        var remainingHeight = constraints.maxHeight - activeLine.height
+                        val nextLine = next.singleOrNull()?.measure(naturalConstraints)?.takeIf { it.height + spacing <= remainingHeight }
+                        remainingHeight -= nextLine?.let { it.height + spacing } ?: 0
+                        val previousLine =
+                            previous.singleOrNull()?.measure(naturalConstraints)?.takeIf {
+                                (next.isEmpty() || nextLine != null) && it.height + spacing <= remainingHeight
+                            }
+                        val lines = listOfNotNull(previousLine, activeLine, nextLine)
+                        val contentHeight = lines.sumOf { it.height } + spacing * (lines.size - 1)
+                        val width = constraints.maxWidth
+                        val height = contentHeight.coerceIn(constraints.minHeight, constraints.maxHeight)
+                        layout(width, height) {
+                            var y = 0
+                            lines.forEach { line ->
+                                line.placeRelative((width - line.width) / 2, y)
+                                y += line.height + spacing
+                            }
+                        }
+                    }
+                }
 
-            if (hasBackground) {
-                Box(modifier = Modifier.padding(horizontal = 24.dp)) {
+                hasBackground -> {
+                    Box(modifier = Modifier.padding(horizontal = 24.dp)) { lyricsContent() }
+                }
+
+                else -> {
                     lyricsContent()
                 }
-            } else {
-                lyricsContent()
             }
         }
     }
 }
+
+private val ActiveLyricsLineSpacing = 4.dp
+
+/** Height of [ActiveLyricsLine] with only its two-line active slot. */
+@Composable
+internal fun activeLyricsMinHeight(): Dp {
+    val lineHeight = MaterialTheme.typography.titleMedium.lineHeight
+    return 16.dp + with(LocalDensity.current) { lineHeight.toDp() } * 2
+}
+
+/** Measures the content with [space] less height than offered, leaving it for later siblings. */
+internal fun Modifier.leaveVerticalSpace(space: Dp): Modifier =
+    layout { measurable, constraints ->
+        val maxHeight =
+            if (constraints.hasBoundedHeight) {
+                (constraints.maxHeight - space.roundToPx()).coerceAtLeast(constraints.minHeight)
+            } else {
+                constraints.maxHeight
+            }
+        val placeable = measurable.measure(constraints.copy(maxHeight = maxHeight))
+        layout(placeable.width, placeable.height) { placeable.place(0, 0) }
+    }
 
 @Composable
 internal fun vintagePlayerControlsText() =
