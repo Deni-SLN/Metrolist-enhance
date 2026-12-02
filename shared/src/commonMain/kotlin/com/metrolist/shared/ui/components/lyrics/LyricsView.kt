@@ -96,6 +96,7 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
@@ -119,6 +120,7 @@ import com.metrolist.shared.generated.resources.lyrics_share_selected_count
 import com.metrolist.shared.generated.resources.lyrics_written_by
 import com.metrolist.shared.generated.resources.share
 import com.metrolist.shared.model.AgentInfo
+import com.metrolist.shared.model.AgentType
 import com.metrolist.shared.model.LyricsEntry
 import com.metrolist.shared.model.LyricsTranslationProgress
 import com.metrolist.shared.model.MlxMeta
@@ -454,6 +456,18 @@ fun LyricsView(
                         agents.size > 1 ||
                         lyrics.mapNotNull { it.agent }.distinct().size > 1
                 )
+        }
+
+    val orderedSingerIds =
+        remember(lyrics, agents, hasMultipleSingers) {
+            if (!hasMultipleSingers) {
+                emptyList()
+            } else {
+                lyrics.mapNotNull { it.agent }.distinct().filter { id ->
+                    val info = agents[id]
+                    info?.type != AgentType.GROUP && id != "v1000" && !id.startsWith("g")
+                }
+            }
         }
 
     val providerTextAlign =
@@ -1245,9 +1259,15 @@ fun LyricsView(
                                                 entry.backgroundText?.takeIf(String::isNotBlank)?.let { "($it)" },
                                             ),
                                         )
+                                    val lineTextColor =
+                                        if (hasMultipleSingers) {
+                                            resolveAgentLyricsColor(entry.agent, agents, orderedSingerIds, textColor)
+                                        } else {
+                                            textColor
+                                        }
                                     Text(
                                         text = displayText,
-                                        color = textColor,
+                                        color = lineTextColor,
                                         modifier =
                                             Modifier
                                                 .fillMaxWidth()
@@ -1582,7 +1602,12 @@ fun LyricsView(
                                                             alignment = lineAlignments[idx] ?: TextAlign.Start,
                                                             hasMultipleSingers = hasMultipleSingers,
                                                             textSizeMultiplier = textSizeMultiplier,
-                                                            textColor = textColor,
+                                                            textColor =
+                                                                if (hasMultipleSingers) {
+                                                                    resolveAgentLyricsColor(entry.agent, agents, orderedSingerIds, textColor)
+                                                                } else {
+                                                                    textColor
+                                                                },
                                                             textMeasurer = textMeasurer,
                                                             isPlaying = isPlaying && isVisible,
                                                             flipShifter = scrollShifter,
@@ -1829,4 +1854,36 @@ private fun rememberLyricsBlurBoundary(targetValue: Float): () -> Float {
         }
     }
     return { boundary.value }
+}
+
+private fun resolveAgentLyricsColor(
+    agentId: String?,
+    agents: Map<String, AgentInfo>,
+    orderedSingerIds: List<String>,
+    baseColor: Color,
+): Color {
+    if (agentId == null) return baseColor
+    val info = agents[agentId]
+    info?.color?.let(::parseHexColorOrNull)?.let { return it }
+    val isDarkText = baseColor.luminance() < 0.5f
+    if (info?.type == AgentType.GROUP || agentId == "v1000" || agentId.startsWith("g")) {
+        return if (isDarkText) Color(0xFF9333EA) else Color(0xFFE9D5FF)
+    }
+    val singerIndex = orderedSingerIds.indexOf(agentId)
+    return when {
+        singerIndex <= 0 -> baseColor
+        singerIndex == 1 -> if (isDarkText) Color(0xFF0284C7) else Color(0xFF7DD3FC)
+        singerIndex == 2 -> if (isDarkText) Color(0xFFD97706) else Color(0xFFFDE68A)
+        else -> if (isDarkText) Color(0xFF059669) else Color(0xFF6EE7B7)
+    }
+}
+
+private fun parseHexColorOrNull(raw: String): Color? {
+    val hex = raw.trim().removePrefix("#")
+    val value = hex.toLongOrNull(16) ?: return null
+    return when (hex.length) {
+        6 -> Color(0xFF000000L or value)
+        8 -> Color(value)
+        else -> null
+    }
 }

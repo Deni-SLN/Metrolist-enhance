@@ -212,6 +212,8 @@ class DeviceConnectManager
                 localDeviceId = { localInfo?.deviceId ?: localInfoProvider().deviceId },
                 send = ::sendPlayback,
                 useLegacyShuffle = { settings.useLegacyShuffle },
+                speakerGroupEnabled = { settings.deviceConnectSpeakerGroupEnabled },
+                speakerOffsetMs = { settings.deviceConnectSpeakerOffsetMs },
                 defaultDeviceId = {
                     settings.deviceConnectDefaultDeviceId.takeIf { id ->
                         state.value.pairedDevices.any { it.deviceId == id }

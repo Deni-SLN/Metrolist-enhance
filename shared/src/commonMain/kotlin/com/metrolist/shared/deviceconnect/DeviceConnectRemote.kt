@@ -36,6 +36,8 @@ class DeviceConnectRemote(
         },
     private val defaultDeviceId: () -> String? = { null },
     private val useLegacyShuffle: () -> Boolean = { false },
+    private val speakerGroupEnabled: () -> Boolean = { false },
+    private val speakerOffsetMs: () -> Int = { 0 },
 ) {
     private val scope = CoroutineScope(parentScope.coroutineContext + SupervisorJob(parentScope.coroutineContext[Job]))
     private val events = Channel<suspend () -> Unit>(128)
@@ -61,6 +63,10 @@ class DeviceConnectRemote(
     private val pitchPeers = mutableSetOf<String>()
     private val wireQueueCache = DcWireQueueCache()
     private var lastClockBroadcastMs = 0L
+    private var peerClockOffsetMs: Double? = null
+    private var peerClockBestRttMs = Long.MAX_VALUE
+    private var lastClockPingMs = 0L
+    private var lastSpeakerSyncSpeed: Float? = null
     private val controllers = mutableSetOf<String>()
 
     @Volatile private var port: DeviceConnectPlaybackPort? = null
@@ -343,6 +349,30 @@ class DeviceConnectRemote(
                 DcSyncMessageType.ERROR -> {
                     handleError(peerId, message)
                 }
+
+                DcSyncMessageType.CLOCK_PING -> {
+                    send(
+                        peerId,
+                        DcSyncMessage(
+                            type = DcSyncMessageType.CLOCK_PONG,
+                            clientTimeMs = message.clientTimeMs,
+                            serverTimeMs = monotonicClockMs(),
+                        ),
+                    )
+                }
+
+                DcSyncMessageType.CLOCK_PONG -> {
+                    if (isFollowing && peerId == state.value.targetId && message.clientTimeMs > 0L && message.serverTimeMs > 0L) {
+                        val now = monotonicClockMs()
+                        val rtt = (now - message.clientTimeMs).coerceAtLeast(0L)
+                        val sampleOffset = message.serverTimeMs - (message.clientTimeMs + rtt / 2.0)
+                        if (peerClockOffsetMs == null || rtt <= 120L) {
+                            val weight = if (peerClockOffsetMs == null) 1.0 else if (rtt <= peerClockBestRttMs) 0.5 else 0.15
+                            peerClockOffsetMs = peerClockOffsetMs?.let { it + (sampleOffset - it) * weight } ?: sampleOffset
+                            if (rtt < peerClockBestRttMs) peerClockBestRttMs = rtt
+                        }
+                    }
+                }
             }
         }
     }
@@ -504,6 +534,10 @@ class DeviceConnectRemote(
         canonical = accepted
         controllerAnchorMs = monotonicClockMs()
         _state.value = _state.value.copy(sessionId = snapshot.sessionId, playbackAvailable = port != null, error = null)
+        if (speakerGroupEnabled() && peerClockOffsetMs == null) {
+            lastClockPingMs = monotonicClockMs()
+            send(peerId, DcSyncMessage(DcSyncMessageType.CLOCK_PING, clientTimeMs = lastClockPingMs))
+        }
         applyCanonical(accepted)
     }
 
@@ -544,7 +578,13 @@ class DeviceConnectRemote(
             sendError(peerId, DcSyncError.INVALID_MESSAGE)
             return
         }
-        val updated = current.copy(revision = message.revision, trackRevision = message.trackRevision, playback = playback)
+        val updated =
+            current.copy(
+                revision = message.revision,
+                trackRevision = message.trackRevision,
+                anchorTimeMs = if (message.anchorTimeMs > 0L) message.anchorTimeMs else current.anchorTimeMs,
+                playback = playback,
+            )
         canonical = updated
         controllerAnchorMs = monotonicClockMs()
         applyCanonical(updated)
@@ -897,7 +937,19 @@ class DeviceConnectRemote(
                     enqueue {
                         if (!isActive) return@enqueue
                         if (isFollowing) {
-                            canonical?.let { port?.setControllerPlayback(it.playback.copy(positionMs = targetPosition(it))) }
+                            if (speakerGroupEnabled()) {
+                                val target = state.value.targetId
+                                if (target != null && monotonicClockMs() - lastClockPingMs >= SPEAKER_CLOCK_PING_INTERVAL_MS) {
+                                    lastClockPingMs = monotonicClockMs()
+                                    send(target, DcSyncMessage(DcSyncMessageType.CLOCK_PING, clientTimeMs = lastClockPingMs))
+                                }
+                                val latest = canonical
+                                if (latest != null && latest.playback.playing && applyJob?.isActive != true) {
+                                    reconcileSpeakerDrift(latest)
+                                }
+                            } else {
+                                canonical?.let { port?.setControllerPlayback(it.playback.copy(positionMs = targetPosition(it))) }
+                            }
                             return@enqueue
                         }
                         val previous = canonical
@@ -910,7 +962,8 @@ class DeviceConnectRemote(
                             advanceNaturally()
                         }
                         if (canonical?.playback?.playing == true || canonical != previous) {
-                            val correction = monotonicClockMs() - lastClockBroadcastMs >= CLOCK_CORRECTION_INTERVAL_MS
+                            val speakerHeartbeat = speakerGroupEnabled() && controllers.isNotEmpty()
+                            val correction = speakerHeartbeat || monotonicClockMs() - lastClockBroadcastMs >= CLOCK_CORRECTION_INTERVAL_MS
                             broadcastUpdate(
                                 legacyOnly =
                                     !correction && canonical?.revision == previous?.revision &&
@@ -933,8 +986,9 @@ class DeviceConnectRemote(
         applyJob =
             scope.launch {
                 try {
-                    playback.setAudioOutputEnabled(!isFollowing)
-                    if (isFollowing) {
+                    val speakerGroup = isFollowing && speakerGroupEnabled()
+                    playback.setAudioOutputEnabled(!isFollowing || speakerGroup)
+                    if (isFollowing && !speakerGroup) {
                         playback.setControllerPlayback(snapshot.playback.copy(positionMs = targetPosition(snapshot)))
                         return@launch
                     }
@@ -943,6 +997,7 @@ class DeviceConnectRemote(
                     playback.apply(snapshot, requestedPosition) { generation == applyGeneration && port === playback }
                     if (generation != applyGeneration) return@launch
                     if (seek) playback.seekTo(requestedPosition)
+                    if (speakerGroup && snapshot.playback.playing) reconcileSpeakerDrift(snapshot)
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (_: Exception) {
@@ -978,12 +1033,57 @@ class DeviceConnectRemote(
 
     private fun targetPosition(snapshot: DcPlaybackSnapshot): Long {
         val playback = snapshot.playback
+        val speakerGroup = isFollowing && speakerGroupEnabled()
+        val clockOffset = peerClockOffsetMs
+        if (speakerGroup && clockOffset != null && snapshot.anchorTimeMs > 0L) {
+            val hostNowMs = monotonicClockMs() + clockOffset
+            val elapsed = if (playback.playing && playback.ready) (hostNowMs - snapshot.anchorTimeMs).coerceAtLeast(0.0) else 0.0
+            val offset = if (playback.playing) speakerOffsetMs().toLong() else 0L
+            return (playback.positionMs + (elapsed * playback.speed).toLong() + offset).coerceIn(
+                0L,
+                playback.durationMs.takeIf { it > 0 } ?: Long.MAX_VALUE,
+            )
+        }
         val anchor = if (isFollowing) controllerAnchorMs else snapshot.anchorTimeMs
         val elapsed = if (playback.playing && playback.ready) (monotonicClockMs() - anchor).coerceAtLeast(0L) else 0L
-        return (playback.positionMs + (elapsed * playback.speed).toLong()).coerceIn(
+        val offset = if (speakerGroup && playback.playing) speakerOffsetMs().toLong() else 0L
+        return (playback.positionMs + (elapsed * playback.speed).toLong() + offset).coerceIn(
             0L,
             playback.durationMs.takeIf { it > 0 } ?: Long.MAX_VALUE,
         )
+    }
+
+    private suspend fun reconcileSpeakerDrift(snapshot: DcPlaybackSnapshot) {
+        val playback = port ?: return
+        if (!isFollowing || !speakerGroupEnabled() || !snapshot.playback.playing) return
+        val local = playback.snapshot()
+        if (!local.ready || !local.playing) return
+        val target = targetPosition(snapshot)
+        val drift = target - local.positionMs
+        val baseSpeed = snapshot.playback.speed
+        when {
+            abs(drift) > SPEAKER_HARD_SEEK_THRESHOLD_MS -> {
+                playback.seekTo(target)
+                if (lastSpeakerSyncSpeed != baseSpeed) {
+                    playback.setSpeed(baseSpeed)
+                    lastSpeakerSyncSpeed = baseSpeed
+                }
+            }
+
+            abs(drift) >= SPEAKER_DRIFT_DEADBAND_MS -> {
+                val speedDelta = (drift / 3_000f).coerceIn(-0.04f, 0.04f)
+                val adjusted = (baseSpeed + speedDelta).coerceIn(0.5f, 2f)
+                if (lastSpeakerSyncSpeed != adjusted) {
+                    playback.setSpeed(adjusted)
+                    lastSpeakerSyncSpeed = adjusted
+                }
+            }
+
+            lastSpeakerSyncSpeed != baseSpeed -> {
+                playback.setSpeed(baseSpeed)
+                lastSpeakerSyncSpeed = baseSpeed
+            }
+        }
     }
 
     private fun publishState() {
@@ -1048,6 +1148,7 @@ class DeviceConnectRemote(
                 ready = current.playback.ready,
                 scrobbleSession = current.playback.scrobbleSession,
                 queueStateId = current.queueStateId,
+                anchorTimeMs = monotonicClockMs(),
             )
         if (!legacyOnly) lastClockBroadcastMs = monotonicClockMs()
         controllers.toList().forEach {
@@ -1113,6 +1214,9 @@ class DeviceConnectRemote(
             wireQueueCache.clear()
             controllers.clear()
             lastEndedTrack = -1L
+            peerClockOffsetMs = null
+            peerClockBestRttMs = Long.MAX_VALUE
+            lastSpeakerSyncSpeed = null
         }
     }
 
@@ -1121,5 +1225,8 @@ class DeviceConnectRemote(
 
 private const val DEVICE_CONNECT_TRANSFER_TIMEOUT_MS = 10_000L
 private const val CLOCK_CORRECTION_INTERVAL_MS = 10_000L
+private const val SPEAKER_CLOCK_PING_INTERVAL_MS = 4_000L
+private const val SPEAKER_DRIFT_DEADBAND_MS = 12L
+private const val SPEAKER_HARD_SEEK_THRESHOLD_MS = 350L
 private const val APPLY_RETRY_DELAY_MS = 3_000L
 private const val TARGET_REANCHOR_TOLERANCE_MS = 300L

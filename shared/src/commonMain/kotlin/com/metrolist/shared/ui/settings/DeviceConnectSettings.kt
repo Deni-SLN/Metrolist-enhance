@@ -27,6 +27,7 @@ import com.metrolist.shared.settings.Settings
 import com.metrolist.shared.ui.icons.MetrolistIcons
 import kotlinx.coroutines.flow.StateFlow
 import org.jetbrains.compose.resources.stringResource
+import kotlin.math.roundToInt
 
 data class DeviceConnectSettingsHost(
     val state: StateFlow<DeviceConnectManager.State>,
@@ -77,6 +78,25 @@ internal fun SettingsUiRegistryBuilder.deviceConnectPage(host: DeviceConnectSett
                 value = Settings.shared.deviceConnectDeviceName,
                 placeholder = stringResource(Res.string.device_connect_name_hint),
             ) { host.onUpdateName(it.trim()) }
+            switch(
+                id = "deviceConnectSpeakerGroup",
+                title = "Mode Speaker Group (Multi-Speaker WiFi)",
+                description = "Putar audio bersamaan di semua perangkat terhubung pada WiFi yang sama.",
+                checked = Settings.shared.deviceConnectSpeakerGroupEnabled,
+            ) { Settings.shared.deviceConnectSpeakerGroupEnabled = it }
+            slider(
+                id = "deviceConnectSpeakerOffset",
+                title = "Kalibrasi Delay Speaker (ms)",
+                description = "Geser jika suara di perangkat ini terasa mendahului (+) atau tertinggal (-).",
+                valueLabel = "${Settings.shared.deviceConnectSpeakerOffsetMs} ms",
+                value = Settings.shared.deviceConnectSpeakerOffsetMs.toFloat().coerceIn(-300f, 300f),
+                range = -300f..300f,
+                steps = 119,
+                enabled = Settings.shared.deviceConnectSpeakerGroupEnabled,
+                valueFormatter = { "${it.roundToInt()} ms" },
+            ) {
+                Settings.shared.deviceConnectSpeakerOffsetMs = ((it / 5f).roundToInt() * 5).coerceIn(-300, 300)
+            }
             if (state.serverRunning) {
                 action(
                     id = "deviceConnectThisDevice",

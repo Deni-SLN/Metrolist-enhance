@@ -472,7 +472,7 @@ class Settings(
     val isAnimatedArtworkOrCanvasEnabled: Boolean
         get() = isCanvasEnabled || enableAnimatedCovers
 
-    var audioQuality by preference("AUTO")
+    var audioQuality by preference("HIGH")
     var audioNormalization by preference(false)
     var loudnessLevel by preference(LoudnessLevelKey, LoudnessLevel.BALANCED)
     var volume by preference(0.7f)
@@ -748,6 +748,8 @@ class Settings(
     var listenTogetherBlockedUsers by preference("")
 
     var deviceConnectEnabled by preference(false)
+    var deviceConnectSpeakerGroupEnabled by preference(false)
+    var deviceConnectSpeakerOffsetMs by preference(0)
     var deviceConnectDeviceId by preference("")
     var deviceConnectDeviceName by preference("")
     var deviceConnectPairedDevices by preference("")

@@ -190,6 +190,12 @@ internal class AndroidDeviceConnectPlayback(
                         }
                     if (playbackReleased || !shouldCommit()) return@withContext
                     if (!started) throw IOException(getString(Res.string.playback_unable_to_play_queued_track))
+                    if (Settings.shared.deviceConnectSpeakerGroupEnabled && desired.playing) {
+                        val liveTarget = targetPosition()
+                        if (abs(player.getRealtimePositionMs() - liveTarget) > 35L) {
+                            player.seekTo(liveTarget, PlaybackSeekSource("device_connect"))
+                        }
+                    }
                     if (desired.playing) player.resume() else player.pause()
                     val hasVideo =
                         shouldActivateQueueVideoMode(
@@ -198,8 +204,9 @@ internal class AndroidDeviceConnectPlayback(
                         )
                     video.onQueuePlaybackStarted(song, hasVideo, player.currentPlaybackResource.value)
                 } else {
+                    val seekThreshold = if (Settings.shared.deviceConnectSpeakerGroupEnabled) 350L else 150L
                     if (abs(player.getRealtimePositionMs() - targetPosition()) >
-                        150L
+                        seekThreshold
                     ) {
                         player.seekTo(targetPosition(), PlaybackSeekSource("device_connect"))
                     }

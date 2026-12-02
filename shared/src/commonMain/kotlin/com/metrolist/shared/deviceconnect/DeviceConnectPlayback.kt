@@ -167,6 +167,8 @@ enum class DcSyncMessageType {
 
     RELEASE,
     ERROR,
+    CLOCK_PING,
+    CLOCK_PONG,
 }
 
 @Serializable
@@ -193,4 +195,7 @@ data class DcSyncMessage(
     val pause: Boolean = false,
     val error: DcSyncError? = null,
     val queueStateId: String = "",
+    val anchorTimeMs: Long = 0L,
+    val clientTimeMs: Long = 0L,
+    val serverTimeMs: Long = 0L,
 )
